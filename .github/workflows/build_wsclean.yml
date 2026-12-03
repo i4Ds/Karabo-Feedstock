@@ -26,6 +26,10 @@ on:
         type: string
         required: false
         default: ""
+      dependencyArtifacts:
+        type: string
+        required: false
+        default: ""
       versionOverride:
         type: string
         required: false
@@ -52,6 +56,10 @@ on:
         required: false
         default: false
       checkoutRef:
+        type: string
+        required: false
+        default: ""
+      dependencyArtifacts:
         type: string
         required: false
         default: ""
@@ -91,6 +99,7 @@ jobs:
     needs: resolve-version
     uses: ./.github/workflows/build_base.yml
     with:
+      dependencyArtifacts: ${{ inputs.dependencyArtifacts }}
       packageName: wsclean
       packageVersion: $WSCLEAN_VERSION
       packageVersionName: WSCLEAN_VERSION
