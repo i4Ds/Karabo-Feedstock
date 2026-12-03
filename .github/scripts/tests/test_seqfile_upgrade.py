@@ -51,16 +51,12 @@ class TestSeqfileUpgrade(unittest.TestCase):
         self.assertNotIn("noarch: python", (ROOT / "seqfile/meta.yaml").read_text())
 
     def test_override(self):
-        import re
-        import os
-        jobs = yaml.safe_load((ROOT / ".github/workflows/build_base.yml").read_text())["jobs"]
-        script = next(step["run"] for job in jobs.values() for step in job.get("steps", []) if "read_release_version()" in step.get("run", ""))
-        reader = re.search(r"(?ms)^read_release_version\(\) \{\n.*?^\}", script).group()
-        branch = re.search(r"(?ms)^[ \t]*SEQFILE_VERSION\)\n(.*?)^[ \t]*;;", script).group(1)
-        for override, expected in (("", 0), ("0.2.0", 0), ("0.2.1", 1)):
-            env = dict(os.environ, SEQFILE_VERSION_OVERRIDE=override)
-            result = subprocess.run(["bash", "-c", reader + '\nSEQFILE_VERSION=$(read_release_version "$1") || exit 1\n' + branch, "test", str(ROOT / "seqfile/release.json")], env=env, capture_output=True)
-            self.assertEqual(result.returncode, expected)
+        from resolve_release_versions import resolve
+        for override in ("", "0.2.0"):
+            self.assertEqual(resolve(ROOT, "SEQFILE_VERSION", override)["SEQFILE_VERSION"], "0.2.0")
+        with self.assertRaisesRegex(ValueError, "versionOverride does not match"):
+            resolve(ROOT, "SEQFILE_VERSION", "0.2.1")
+
 
     def test_pypi_source(self):
         from unittest.mock import Mock

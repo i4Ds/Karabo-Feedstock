@@ -412,87 +412,26 @@ class TestTools21cmWorkflow(unittest.TestCase):
 
 class TestTools21cmVersionOverride(unittest.TestCase):
 
-    def setUp(self):
-        import re
-        import yaml
-
-        root = Path(__file__).resolve().parents[3]
-
-        workflow = yaml.safe_load(
-            (
-                root / ".github/workflows/build_base.yml"
-            ).read_text(encoding="utf-8")
-        )
-
-        scripts = [
-            step["run"]
-            for job in workflow["jobs"].values()
-            for step in job.get("steps", [])
-            if "read_release_version()" in step.get("run", "")
-            and "TOOLS_21CM_VERSION)" in step.get("run", "")
-        ]
-
-        self.assertEqual(len(scripts), 1)
-
-        script = scripts[0]
-
-        reader = re.search(
-            r"(?ms)^read_release_version\(\) \{\n.*?^\}",
-            script,
-        )
-
-        self.assertIsNotNone(reader)
-
-        branch = re.search(
-            r"(?ms)^[ \t]*TOOLS_21CM_VERSION\)\n"
-            r"(.*?)^[ \t]*;;",
-            script,
-        )
-
-        self.assertIsNotNone(branch)
-
-        self.reader = reader.group(0)
-        self.branch = branch.group(1)
-
-        expression = "${{ inputs.versionOverride || '' }}"
-
-        self.assertEqual(self.branch.count(expression), 1)
-
-        self.branch = self.branch.replace(
-            expression,
-            "${TEST_VERSION_OVERRIDE:-}",
-            1,
-        )
-
     def run_resolution(self, override, metadata):
         import os
+        import shutil
         import subprocess
         import tempfile
-
+        root = Path(__file__).resolve().parents[3]
         with tempfile.TemporaryDirectory() as directory:
-            release = Path(directory) / "release.json"
-            release.write_text(metadata, encoding="utf-8")
-
-            script = (
-                "set -e\n"
-                + self.reader
-                + '\nTOOLS_21CM_VERSION='
-                + '$(read_release_version "$1") || exit 1\n'
-                + self.branch
-                + '\nprintf "resolved=%s\\n" "$TOOLS_21CM_VERSION"\n'
-            )
-
-            env = os.environ.copy()
-            env["TEST_VERSION_OVERRIDE"] = override
-
-            return subprocess.run(
-                ["bash", "-c", script, "test", str(release)],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
+            target = Path(directory)
+            (target / ".github").mkdir()
+            shutil.copy(root / ".github/dependency-scan.toml", target / ".github")
+            for release in root.glob("*/release.json"):
+                (target / release.parent.name).mkdir()
+                shutil.copy(release, target / release.parent.name)
+            (target / "tools21cm/release.json").write_text(metadata)
+            envfile = target / "env"
+            result = subprocess.run([sys.executable, str(root / ".github/scripts/resolve_release_versions.py")], cwd=target, env=dict(os.environ, BUILD_VERSION_NAME="TOOLS_21CM_VERSION", BUILD_VERSION_OVERRIDE=override, GITHUB_ENV=str(envfile)), capture_output=True, text=True)
+            if result.returncode == 0:
+                version = next(line.split("=", 1)[1] for line in envfile.read_text().splitlines() if line.startswith("TOOLS_21CM_VERSION="))
+                result.stdout = "resolved=" + version
+            return result
 
     def test_empty_override_uses_release_metadata(self):
         result = self.run_resolution(
@@ -520,8 +459,8 @@ class TestTools21cmVersionOverride(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertIn(
-            "tools21cm versionOverride does not match release.json",
-            result.stdout,
+            "TOOLS_21CM_VERSION: versionOverride does not match release.json",
+            result.stderr,
         )
         self.assertNotIn("resolved=", result.stdout)
 

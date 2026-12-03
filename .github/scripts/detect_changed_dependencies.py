@@ -34,6 +34,8 @@ SHARED_INFRASTRUCTURE = {
     ".github/workflows/validate_dependency_pr.yml",
     ".github/dependency-scan.toml",
     ".github/scripts/dependency_scan.py",
+    ".github/scripts/resolve_release_versions.py",
+    ".github/scripts/tests/test_resolve_release_versions.py",
     ".github/scripts/detect_changed_dependencies.py",
     "conda/conda_build_config.yaml",
 }
