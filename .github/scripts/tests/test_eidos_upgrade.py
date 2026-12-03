@@ -73,13 +73,8 @@ class TestEidosUpgrade(unittest.TestCase):
         self.assertIn("noarch: python", (ROOT / "eidos/meta.yaml").read_text())
 
     def test_override(self):
-        import re
-        import os
-        jobs = yaml.safe_load((ROOT / ".github/workflows/build_base.yml").read_text())["jobs"]
-        script = next(step["run"] for job in jobs.values() for step in job.get("steps", []) if "read_release_version()" in step.get("run", ""))
-        reader = re.search(r"(?ms)^read_release_version\(\) \{\n.*?^\}", script).group()
-        branch = re.search(r"(?ms)^[ \t]*EIDOS_VERSION\)\n(.*?)^[ \t]*;;", script).group(1)
-        for override, expected in (("", 0), ("1.1.0", 0), ("1.2.0", 1)):
-            env = dict(os.environ, EIDOS_VERSION_OVERRIDE=override)
-            result = subprocess.run(["bash", "-c", reader + '\nEIDOS_VERSION=$(read_release_version "$1") || exit 1\n' + branch, "test", str(ROOT / "eidos/release.json")], env=env, capture_output=True)
-            self.assertEqual(result.returncode, expected)
+        from resolve_release_versions import resolve
+        for override in ("", "1.1.0"):
+            self.assertEqual(resolve(ROOT, "EIDOS_VERSION", override)["EIDOS_VERSION"], "1.1.0")
+        with self.assertRaisesRegex(ValueError, "versionOverride does not match"):
+            resolve(ROOT, "EIDOS_VERSION", "1.2.0")
