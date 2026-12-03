@@ -23,6 +23,9 @@ jobs:
 
     outputs:
       dependencies: ${{ steps.detect.outputs.dependencies }}
+      wsclean_artifacts: ${{ steps.detect.outputs.wsclean_artifacts }}
+      ska_sdp_datamodels_artifacts: ${{ steps.detect.outputs.ska_sdp_datamodels_artifacts }}
+      ska_sdp_func_python_artifacts: ${{ steps.detect.outputs.ska_sdp_func_python_artifacts }}
       head: ${{ steps.pr.outputs.head }}
       aotools_version: ${{ steps.aotools_version.outputs.version }}
       idg_version: ${{ steps.idg_version.outputs.version }}
@@ -93,6 +96,17 @@ jobs:
 
           echo "dependencies=$result" >> "$GITHUB_OUTPUT"
           echo "$result"
+          AFFECTED="$result" python - <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, ".github/scripts")
+          from dependency_scan import load_registry
+          from validation_artifacts import artifact_lists
+          registry = load_registry(Path(".github/dependency-scan.toml"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for key, value in artifact_lists(registry, json.loads(os.environ["AFFECTED"])).items():
+                  print(f"{key}={value}", file=output)
+          PYTHON
       - name: Install maintenance test dependencies
         run: python -m pip install "PyYAML==6.0.3" "packaging"
 
@@ -475,8 +489,14 @@ jobs:
   # PR validation must never publish Conda packages.
   validate-wsclean:
     name: Validate WSClean
-    needs: detect-changes
-    if: ${{ fromJSON(needs.detect-changes.outputs.dependencies).wsclean }}
+    needs: [detect-changes, validate-everybeam]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.detect-changes.result == 'success' &&
+        fromJSON(needs.detect-changes.outputs.dependencies)['wsclean'] &&
+        (needs.validate-everybeam.result == 'success' || (!fromJSON(needs.detect-changes.outputs.dependencies)['everybeam'] && needs.validate-everybeam.result == 'skipped'))
+      }}
     permissions:
       contents: read
     uses: ./.github/workflows/build_wsclean.yml
@@ -488,13 +508,21 @@ jobs:
       publish: false
       checkoutRef: ${{ needs.detect-changes.outputs.head }}
       versionOverride: ${{ needs.detect-changes.outputs.wsclean_version }}
+      dependencyArtifacts: ${{ needs.detect-changes.outputs.wsclean_artifacts }}
+
 
   # Validate SKA SDP Datamodels when its dependency or shared build files change.
   # PR validation must never publish Conda packages.
   validate-ska-sdp-datamodels:
     name: Validate SKA SDP Datamodels
-    needs: detect-changes
-    if: ${{ fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-datamodels'] }}
+    needs: [detect-changes, validate-ska-telmodel]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.detect-changes.result == 'success' &&
+        fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-datamodels'] &&
+        (needs.validate-ska-telmodel.result == 'success' || (!fromJSON(needs.detect-changes.outputs.dependencies)['ska-telmodel'] && needs.validate-ska-telmodel.result == 'skipped'))
+      }}
     permissions:
       contents: read
     uses: ./.github/workflows/build_SKA_SDP_Datamodel.yml
@@ -505,6 +533,8 @@ jobs:
       publish: false
       checkoutRef: ${{ needs.detect-changes.outputs.head }}
       versionOverride: ${{ needs.detect-changes.outputs.ska_sdp_datamodels_version }}
+      dependencyArtifacts: ${{ needs.detect-changes.outputs.ska_sdp_datamodels_artifacts }}
+
 
   # Validate SKA SDP Func Native when its files or shared infrastructure change.
   # PR validation must never publish packages.
@@ -527,19 +557,15 @@ jobs:
   # PR validation must never publish Conda packages.
   validate-ska-sdp-func-python:
     name: Validate SKA SDP Func Python
-    needs: [detect-changes, validate-ska-sdp-func]
+    needs: [detect-changes, validate-ska-telmodel, validate-ska-sdp-datamodels, validate-ska-sdp-func]
     if: >-
       ${{
         !cancelled() &&
         needs.detect-changes.result == 'success' &&
         fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-func-python'] &&
-        (
-          needs.validate-ska-sdp-func.result == 'success' ||
-          (
-            !fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-func'] &&
-            needs.validate-ska-sdp-func.result == 'skipped'
-          )
-        )
+        (needs.validate-ska-telmodel.result == 'success' || (!fromJSON(needs.detect-changes.outputs.dependencies)['ska-telmodel'] && needs.validate-ska-telmodel.result == 'skipped')) &&
+        (needs.validate-ska-sdp-datamodels.result == 'success' || (!fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-datamodels'] && needs.validate-ska-sdp-datamodels.result == 'skipped')) &&
+        (needs.validate-ska-sdp-func.result == 'success' || (!fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-func'] && needs.validate-ska-sdp-func.result == 'skipped'))
       }}
     permissions:
       contents: read
@@ -551,7 +577,8 @@ jobs:
       buildNumber: "0"
       publish: false
       checkoutRef: ${{ needs.detect-changes.outputs.head }}
-      dependencyArtifact: ${{ fromJSON(needs.detect-changes.outputs.dependencies)['ska-sdp-func'] && 'ska-sdp-func' || '' }}
+      dependencyArtifacts: ${{ needs.detect-changes.outputs.ska_sdp_func_python_artifacts }}
+
 
   # Validate ARatmospy when its dependency or shared files change.
   # PR validation must never publish Conda packages.

@@ -23,6 +23,10 @@ on:
         type: string
         required: false
         default: ""
+      dependencyArtifacts:
+        type: string
+        required: false
+        default: ""
       versionOverride:
         type: string
         required: false
@@ -45,6 +49,10 @@ on:
         required: false
         default: false
       checkoutRef:
+        type: string
+        required: false
+        default: ""
+      dependencyArtifacts:
         type: string
         required: false
         default: ""
@@ -85,6 +93,7 @@ jobs:
     needs: resolve-version
     uses: ./.github/workflows/build_base.yml
     with:
+      dependencyArtifacts: ${{ inputs.dependencyArtifacts }}
       packageName: ska-sdp-datamodels
       packageVersion: $SKA_SDP_DTMDL_VERSION
       packageVersionName: SKA_SDP_DTMDL_VERSION

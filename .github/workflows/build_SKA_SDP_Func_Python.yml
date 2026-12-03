@@ -19,6 +19,10 @@ on:
         type: string
         required: false
         default: ""
+      dependencyArtifacts:
+        type: string
+        required: false
+        default: ""
       versionOverride:
         type: string
         required: false
@@ -52,6 +56,10 @@ on:
         type: string
         required: false
         default: ""
+      dependencyArtifacts:
+        type: string
+        required: false
+        default: ""
       versionOverride:
         type: string
         required: false
@@ -73,6 +81,7 @@ jobs:
   SKA_SDP_Func_Python_Wrapper:
     uses: ./.github/workflows/build_base.yml
     with:
+      dependencyArtifacts: ${{ inputs.dependencyArtifacts }}
       packageName: ska-sdp-func-python
       packageVersion: $SKA_SDP_FUNC_PY_VERSION
       packageVersionName: SKA_SDP_FUNC_PY_VERSION

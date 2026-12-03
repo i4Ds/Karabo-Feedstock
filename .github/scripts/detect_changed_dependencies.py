@@ -30,6 +30,7 @@ spec.loader.exec_module(scanner)
 
 # Changes to shared build configuration require broader validation.
 SHARED_INFRASTRUCTURE = {
+    ".github/scripts/validation_artifacts.py",
     ".github/workflows/build_base.yml",
     ".github/workflows/validate_dependency_pr.yml",
     ".github/dependency-scan.toml",
@@ -196,9 +197,25 @@ def detect(base: str, head: str) -> dict[str, bool]:
         if path in files:
             affected.add(dependency_id)
 
-    # Validate the Python wrapper when its native dependency changes.
-    if "ska-sdp-func" in affected:
-        affected.add("ska-sdp-func-python")
+    # Registered metadata may live outside the recipe directory (FFTW).
+    for dependency in registry.dependencies:
+        if dependency.version_file and dependency.version_file in files:
+            affected.add(dependency.id)
+    metadata_owners = {
+        dependency.version_file: dependency.id
+        for dependency in registry.dependencies if dependency.version_file
+    }
+    if files and files <= metadata_owners.keys():
+        affected = {metadata_owners[path] for path in files}
+    # Follow all downstream edges until the affected set is stable.
+    while True:
+        expanded = affected | {
+            target for dependency in registry.dependencies
+            if dependency.id in affected for target in dependency.downstream
+        }
+        if expanded == affected:
+            break
+        affected = expanded
 
     # 6. Return validation decisions, excluding unused dependencies.
     return {

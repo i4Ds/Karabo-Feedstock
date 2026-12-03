@@ -137,6 +137,11 @@ on:
         required: false
         default: ""
 
+      dependencyArtifacts:
+        type: string
+        required: false
+        default: ""
+
       skipTest:
         required: false
         default: false
@@ -263,12 +268,46 @@ jobs:
         # channels from the CLI `conda build -c ...` call when resolving *pinned*
         # dependencies inside the build environment.
         # Conda-build 25 no longer inherits CLI channels → we now configure channels explicitly
-      - name: Download native dependency for build
-        if: ${{ !inputs.publish && inputs.dependencyArtifact != '' }}
+      - name: Plan dependency artifact downloads
+        id: upstream
+        if: ${{ !inputs.publish && (inputs.dependencyArtifact != '' || inputs.dependencyArtifacts != '') }}
+        env:
+          ARTIFACTS: ${{ inputs.dependencyArtifacts }}
+          LEGACY_ARTIFACT: ${{ inputs.dependencyArtifact }}
+          RUNNER_LABEL: ${{ matrix.os }}
+        run: |
+          PYTHONPATH=.github/scripts python - <<'PYTHON'
+          import os
+          from validation_artifacts import packages, artifact_pattern
+          names = packages(os.environ["ARTIFACTS"], os.environ["LEGACY_ARTIFACT"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("pattern=" + artifact_pattern(names, os.environ["RUNNER_LABEL"]), file=output)
+          PYTHON
+
+      - name: Download upstream validation artifacts
+        if: ${{ steps.upstream.outputs.pattern != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: validation-${{ inputs.dependencyArtifact }}-${{ matrix.os }}
+          pattern: ${{ steps.upstream.outputs.pattern }}
+          merge-multiple: true
           path: ${{ runner.temp }}/dependency-channel
+
+      - name: Check upstream artifacts exist
+        if: ${{ steps.upstream.outputs.pattern != '' }}
+        env:
+          ARTIFACTS: ${{ inputs.dependencyArtifacts }}
+          LEGACY_ARTIFACT: ${{ inputs.dependencyArtifact }}
+          TARGET_SUBDIR: ${{ matrix.os == 'ubuntu-24.04-arm' && 'linux-aarch64' || 'linux-64' }}
+        run: |
+          PYTHONPATH=.github/scripts python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from validation_artifacts import packages, archives, expected_versions
+          names = packages(os.environ["ARTIFACTS"], os.environ["LEGACY_ARTIFACT"])
+          versions = expected_versions(Path.cwd(), names)
+          for name in names:
+              archives(Path(os.environ["RUNNER_TEMP"]) / "dependency-channel", name, os.environ["TARGET_SUBDIR"], versions[name])
+          PYTHON
 
       - name: Install Conda-Build and create target
         shell: bash -el {0}
@@ -283,7 +322,7 @@ jobs:
           conda config --add channels defaults
           conda config --set channel_priority flexible
           conda install -y -n base "conda-build>=25"
-          if [[ -n "${{ inputs.dependencyArtifact }}" && "${{ inputs.publish }}" == "false" ]]; then
+          if [[ -n "${{ steps.upstream.outputs.pattern }}" && "${{ inputs.publish }}" == "false" ]]; then
             conda install -y -n base conda-index
             conda index "$RUNNER_TEMP/dependency-channel"
             conda config --prepend channels "file://$RUNNER_TEMP/dependency-channel"
@@ -296,7 +335,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/validation-logs"
           set -o pipefail
           extra_channels=()
-          if [[ -n "${{ inputs.dependencyArtifact }}" && "${{ inputs.publish }}" == "false" ]]; then
+          if [[ -n "${{ steps.upstream.outputs.pattern }}" && "${{ inputs.publish }}" == "false" ]]; then
             extra_channels=(-c "file://$RUNNER_TEMP/dependency-channel")
           fi
           conda build --no-anaconda-upload "${extra_channels[@]}" -c ${{ env.CHANNEL }}/label/${{ inputs.label }} -c ${{ env.CHANNEL }} -c conda-forge ${{ env.recipePath }} 2>&1 | tee "$RUNNER_TEMP/validation-logs/build.log"
@@ -405,12 +444,54 @@ jobs:
           name: validation-${{ inputs.packageName }}-${{ inputs.isNative && (inputs.useCuda && !inputs.buildArm && 'ubuntu-22.04' || matrix.os) || 'ubuntu-latest' }}
           path: ${{ runner.temp }}/validation-channel
 
-      - name: Download native dependency for install test
-        if: ${{ !inputs.publish && inputs.dependencyArtifact != '' }}
+      - name: Checkout validation helper
+        if: ${{ !inputs.publish && (inputs.dependencyArtifact != '' || inputs.dependencyArtifacts != '') }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkoutRef || github.sha }}
+          path: validation-helper-source
+          persist-credentials: false
+
+      - name: Plan dependency artifact downloads
+        id: upstream
+        if: ${{ !inputs.publish && (inputs.dependencyArtifact != '' || inputs.dependencyArtifacts != '') }}
+        env:
+          ARTIFACTS: ${{ inputs.dependencyArtifacts }}
+          LEGACY_ARTIFACT: ${{ inputs.dependencyArtifact }}
+          RUNNER_LABEL: ${{ matrix.os }}
+        run: |
+          PYTHONPATH=validation-helper-source/.github/scripts python - <<'PYTHON'
+          import os
+          from validation_artifacts import packages, artifact_pattern
+          names = packages(os.environ["ARTIFACTS"], os.environ["LEGACY_ARTIFACT"])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("pattern=" + artifact_pattern(names, os.environ["RUNNER_LABEL"]), file=output)
+          PYTHON
+
+      - name: Download upstream validation artifacts
+        if: ${{ steps.upstream.outputs.pattern != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: validation-${{ inputs.dependencyArtifact }}-${{ matrix.os }}
+          pattern: ${{ steps.upstream.outputs.pattern }}
+          merge-multiple: true
           path: ${{ runner.temp }}/dependency-channel
+
+      - name: Check upstream artifacts exist
+        if: ${{ steps.upstream.outputs.pattern != '' }}
+        env:
+          ARTIFACTS: ${{ inputs.dependencyArtifacts }}
+          LEGACY_ARTIFACT: ${{ inputs.dependencyArtifact }}
+          TARGET_SUBDIR: ${{ matrix.os == 'ubuntu-24.04-arm' && 'linux-aarch64' || 'linux-64' }}
+        run: |
+          PYTHONPATH=validation-helper-source/.github/scripts python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from validation_artifacts import packages, archives, expected_versions
+          names = packages(os.environ["ARTIFACTS"], os.environ["LEGACY_ARTIFACT"])
+          versions = expected_versions(Path("validation-helper-source").resolve(), names)
+          for name in names:
+              archives(Path(os.environ["RUNNER_TEMP"]) / "dependency-channel", name, os.environ["TARGET_SUBDIR"], versions[name])
+          PYTHON
 
       # Select the exact locally built package for each architecture.
       # This avoids incorrect build numbers from shared matrix outputs
@@ -420,12 +501,15 @@ jobs:
         shell: bash -el {0}
         env:
           PYTHON_CALL: ${{ inputs.pythonCall }}
+          ARTIFACTS: ${{ inputs.dependencyArtifacts }}
+          LEGACY_ARTIFACT: ${{ inputs.dependencyArtifact }}
+          TARGET_SUBDIR: ${{ matrix.os == 'ubuntu-24.04-arm' && 'linux-aarch64' || 'linux-64' }}
         run: |
           mkdir -p "$RUNNER_TEMP/validation-test-logs"
           set -o pipefail
           {
             conda install -y -n base conda-index
-            if [[ -n "${{ inputs.dependencyArtifact }}" ]]; then
+            if [[ -n "${{ steps.upstream.outputs.pattern }}" ]]; then
               cp -a "$RUNNER_TEMP/dependency-channel/." "$RUNNER_TEMP/validation-channel/"
             fi
             conda index "$RUNNER_TEMP/validation-channel"
@@ -449,11 +533,23 @@ jobs:
               # Use an isolated environment and the local channel-qualified
               # package to avoid mixing variants or selecting a remote build.
               conda create -y -n "$env_name" --override-channels \
-                $([[ -n "${{ inputs.dependencyArtifact }}" ]] && printf '%s ' '--strict-channel-priority') \
+                $([[ -n "${{ steps.upstream.outputs.pattern }}" ]] && printf '%s ' '--strict-channel-priority') \
                 -c "file://$RUNNER_TEMP/validation-channel" \
                 -c "$CHANNEL/label/$CHANNEL_LABEL" -c "$CHANNEL" -c conda-forge \
                 python=3.12 "file://$RUNNER_TEMP/validation-channel::$package_spec"
 
+              if [[ -n "${{ steps.upstream.outputs.pattern }}" ]]; then
+                target_prefix="$(conda run -n "$env_name" python -c 'import sys; print(sys.prefix)')"
+                PYTHONPATH="$GITHUB_WORKSPACE/validation-helper-source/.github/scripts" python - "$target_prefix" <<'PYTHON'
+          import os, sys
+          from pathlib import Path
+          from validation_artifacts import packages, verify, expected_versions
+          names = packages(os.environ["ARTIFACTS"], os.environ["LEGACY_ARTIFACT"])
+          versions = expected_versions(Path(os.environ["GITHUB_WORKSPACE"]) / "validation-helper-source", names)
+          verify(Path(os.environ["RUNNER_TEMP"]) / "dependency-channel", Path(sys.argv[1]),
+                 names, os.environ["TARGET_SUBDIR"], versions)
+          PYTHON
+              fi
               conda activate "$env_name"
               cd "$RUNNER_TEMP"
               python -c "$PYTHON_CALL"

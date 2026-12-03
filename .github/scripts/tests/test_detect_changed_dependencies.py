@@ -39,6 +39,27 @@ class DependencyDetectionTests(unittest.TestCase):
             if other != dependency:
                 self.assertFalse(result[other])
 
+    def test_finufft_metadata_isolation(self):
+        with patch.object(detector, "changed_files", return_value={"finufft/release.json"}):
+            result = detector.detect("base", "head")
+        self.assertEqual({key for key, value in result.items() if value}, {"finufft"})
+
+    def test_artifact_helper_is_shared(self):
+        self.assertIn(".github/scripts/validation_artifacts.py", detector.SHARED_INFRASTRUCTURE)
+
+    def test_downstream_metadata_propagation(self):
+        cases = {
+            "fftw": {"fftw", "finufft"},
+            "everybeam": {"everybeam", "wsclean"},
+            "ska-telmodel": {"ska-telmodel", "ska-sdp-datamodels", "ska-sdp-func-python"},
+            "ska-sdp-datamodels": {"ska-sdp-datamodels", "ska-sdp-func-python"},
+        }
+        for dependency, expected in cases.items():
+            with self.subTest(dependency=dependency):
+                with patch.object(detector, "changed_files", return_value={f"{dependency}/release.json"}):
+                    result = detector.detect("base", "head")
+                self.assertEqual({key for key, value in result.items() if value}, expected)
+
     def test_idg_release_metadata_change(self):
             with patch.object(
                 detector,

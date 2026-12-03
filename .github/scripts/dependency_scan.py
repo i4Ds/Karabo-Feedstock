@@ -109,6 +109,7 @@ class Dependency:
     tag_pattern: str = DEFAULT_TAG_PATTERN
     ignored_versions: tuple[str, ...] = ()
     validation_workflows: tuple[str, ...] = ()
+    downstream: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -340,17 +341,44 @@ def load_registry(path: Path) -> Registry:
             ignored_versions=_optional_string_tuple(
                 item, "ignored_versions", context
             ),
+            downstream=_optional_string_tuple(item, "downstream", context),
             validation_workflows=_optional_string_tuple(
                 item, "validation_workflows", context
             ),
         )
         dependencies.append(dependency)
 
+    validate_downstream(dependencies)
     return Registry(
         schema_version=schema_version,
         settings=settings,
         dependencies=tuple(dependencies),
     )
+
+
+def validate_downstream(dependencies: Sequence[Dependency]) -> None:
+    graph = {d.id: d for d in dependencies}
+    if len(graph) != len(dependencies):
+        raise ScanError("duplicate dependency id in downstream graph")
+    visiting: set[str] = set()
+    done: set[str] = set()
+    def visit(key: str) -> None:
+        if key in visiting:
+            raise ScanError(f"circular downstream dependency: {key}")
+        if key in done:
+            return
+        visiting.add(key)
+        d = graph[key]
+        if len(set(d.downstream)) != len(d.downstream):
+            raise ScanError(f"duplicate downstream relationship: {key}")
+        for target in d.downstream:
+            if target not in graph or graph[target].source_type == "retired" or d.source_type == "retired":
+                raise ScanError(f"invalid downstream relationship: {key} -> {target}")
+            visit(target)
+        visiting.remove(key)
+        done.add(key)
+    for key in graph:
+        visit(key)
 
 
 def _safe_repo_path(repo_root: Path, relative_path: str) -> Path:
