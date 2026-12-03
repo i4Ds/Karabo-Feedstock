@@ -326,7 +326,6 @@ jobs:
             conda install -y -n base conda-index
             conda index "$RUNNER_TEMP/dependency-channel"
             conda config --prepend channels "file://$RUNNER_TEMP/dependency-channel"
-            conda config --set channel_priority strict
           fi
           conda activate base
           conda build --version
