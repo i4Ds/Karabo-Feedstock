@@ -69,3 +69,4 @@ about:
 extra:
   recipe-maintainers:
     - michel.pluess@fhnw.ch
+# Integration validation: rebuild EveryBeam for WSClean 3.7.
