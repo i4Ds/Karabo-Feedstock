@@ -19,7 +19,7 @@ requirements:
     - {{ compiler('c') }}
     - {{ compiler('cxx') }}
     - {{ stdlib('c') }}
-    - cmake >=3.10,<4
+    - cmake >=3.23,<4
     - make
     - libboost-devel        ={{ BOOST_VERSION_ALT }}
     - libboost-python-devel ={{ BOOST_VERSION_ALT }}
