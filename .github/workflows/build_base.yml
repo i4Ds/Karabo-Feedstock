@@ -396,10 +396,12 @@ jobs:
       - name: Install and publish to Conda
         if: inputs.publish && steps.token.outputs.present == 'true'
         shell: bash -l {0}
+        env:
+          TOKEN: ${{ secrets.ANACONDA_SECRET }}
         run: |
           conda activate base
           conda install anaconda-client
-          anaconda -t ${{ secrets.ANACONDA_SECRET }} upload "$(conda info --base)/conda-bld/${{ env.arch }}/${{ inputs.packageName }}"*.conda --label ${{ inputs.label }}
+          anaconda -t "$TOKEN" upload --user "$CHANNEL" "$(conda info --base)/conda-bld/$arch/${{ inputs.packageName }}-"*.conda --label "$CHANNEL_LABEL"
 
 
   test_base:

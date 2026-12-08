@@ -597,7 +597,38 @@ def prepare_fftw_changes(root, registry, dependency, current, target):
         target,
         require_build_number=False,
     )
-    return {path: (original, updated)}
+
+    # FFTW is an external dependency of FINUFFT. A changed
+    # FFTW pin requires a new FINUFFT package build.
+    finufft_path = root / "finufft/release.json"
+    finufft_original = finufft_path.read_text(encoding="utf-8")
+
+    try:
+        finufft_data = json.loads(finufft_original)
+    except json.JSONDecodeError as exc:
+        raise ScanError("Invalid FINUFFT release metadata") from exc
+
+    if not isinstance(finufft_data, dict):
+        raise ScanError("Invalid FINUFFT release metadata")
+
+    version = finufft_data.get("version")
+    build_number = finufft_data.get("build_number")
+
+    if not isinstance(version, str) or not re.fullmatch(
+        r"[0-9]+[.][0-9]+[.][0-9]+", version
+    ):
+        raise ScanError("Invalid FINUFFT release version")
+
+    if type(build_number) is not int or build_number < 0:
+        raise ScanError("Invalid FINUFFT build number")
+
+    finufft_data["build_number"] = build_number + 1
+    finufft_updated = json.dumps(finufft_data, indent=2) + "\n"
+
+    return {
+        path: (original, updated),
+        finufft_path: (finufft_original, finufft_updated),
+    }
 
 
 def verify_finufft_native_version(

@@ -74,7 +74,7 @@ def candidate_body(dependency, current: str, latest: str) -> str:
         "### Decision", "",
         f"Apply `{APPROVED}` to authorize *preparation* of this upgrade, or `{DEFERRED}` to postpone it.",
         "Approval triggers automated verification and, if successful, preparation of a Draft PR.",
-        "The Draft PR undergoes centralized CI validation and requires manual review and merge. Packages are not automatically published.",
+        "The Draft PR undergoes centralized CI validation and requires manual review and merge. After merge to main, selected managed releases are automatically built, validated and published to Anaconda.",
         "", f"**Registry notes:** {dependency.notes or 'None'}", "",
     ])
 
