@@ -92,6 +92,28 @@ class TestUpgradeApprovalWorkflow(unittest.TestCase):
             script,
         )
 
+    def test_fftw_release_metadata_allowlist(self):
+        script = self.get_step("Verify changed files")["run"]
+
+        block = script.split("fftw)", 1)[1].split(";;", 1)[0]
+
+        self.assertEqual(
+            re.findall(r"'([^']+/release[.]json)'", block),
+            ["fftw/release.json", "finufft/release.json"],
+        )
+
+        self.assertIn("| sort)", block)
+        self.assertIn('[[ "$actual" == "$expected" ]]', script)
+
+        allowed = set(
+            self.get_step("Create Draft PR")["with"]
+            ["add-paths"].splitlines()
+        )
+
+        self.assertIn("fftw/release.json", allowed)
+        self.assertIn("finufft/release.json", allowed)
+        self.assertNotIn("finufft/meta.yaml", allowed)
+
     def test_oskar_release_metadata_allowlist(self):
         step = self.get_step("Verify changed files")
         script = step["run"]

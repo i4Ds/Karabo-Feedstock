@@ -1,0 +1,524 @@
+name: Publish managed dependency releases
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-dependencies-main
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  plan:
+    name: Plan dependency publication
+
+    if: github.repository == 'i4Ds/Karabo-Feedstock'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test dependencies
+        run: python -m pip install PyYAML packaging
+
+      - name: Run maintenance unit tests
+        run: |
+          python -m unittest discover \
+            -s .github/scripts/tests \
+            -p 'test_*.py' -v
+
+      - name: Determine publication targets
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          targets=$(python .github/scripts/publication_plan.py \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" --check-channel)
+
+          echo "Publication targets:"
+          echo "$targets" | python -m json.tool
+
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+      - name: Require publishing credentials
+        if: steps.plan.outputs.targets != '{}'
+        env:
+          TOKEN: ${{ secrets.ANACONDA_SECRET }}
+          CHANNEL: ${{ vars.ANACONDA_CHANNEL || 'i4ds' }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::ANACONDA_SECRET is required for publication"
+            exit 1
+          fi
+
+          if [ "$CHANNEL" != "i4ds" ]; then
+            echo "::error::Managed publication requires the i4ds channel"
+            exit 1
+          fi
+
+  validate-aotools:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['aotools'] != null
+    uses: ./.github/workflows/build_aotools.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['aotools'].build_number) }}
+
+  publish-aotools:
+    needs: [plan, validate-aotools]
+    if: needs.validate-aotools.result == 'success'
+    uses: ./.github/workflows/build_aotools.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['aotools'].build_number) }}
+    secrets: inherit
+
+  validate-tools21cm:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['tools21cm'] != null
+    uses: ./.github/workflows/build_tools21cm.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['tools21cm'].build_number) }}
+
+  publish-tools21cm:
+    needs: [plan, validate-tools21cm]
+    if: needs.validate-tools21cm.result == 'success'
+    uses: ./.github/workflows/build_tools21cm.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['tools21cm'].build_number) }}
+    secrets: inherit
+
+  validate-idg:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['idg'] != null
+    uses: ./.github/workflows/build_idg.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['idg'].build_number) }}
+
+  publish-idg:
+    needs: [plan, validate-idg]
+    if: needs.validate-idg.result == 'success'
+    uses: ./.github/workflows/build_idg.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['idg'].build_number) }}
+    secrets: inherit
+
+  validate-everybeam:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['everybeam'] != null
+    uses: ./.github/workflows/build_everybeam.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['everybeam'].build_number) }}
+
+  publish-everybeam:
+    needs: [plan, validate-everybeam]
+    if: needs.validate-everybeam.result == 'success'
+    uses: ./.github/workflows/build_everybeam.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['everybeam'].build_number) }}
+    secrets: inherit
+
+  validate-wsclean:
+    needs: [plan, publish-everybeam]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.targets)['wsclean'] != null &&
+      (needs.publish-everybeam.result == 'success' || (needs.publish-everybeam.result == 'skipped' && fromJSON(needs.plan.outputs.targets)['everybeam'] == null))
+    uses: ./.github/workflows/build_wsclean.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['wsclean'].build_number) }}
+
+  publish-wsclean:
+    needs: [plan, validate-wsclean]
+    if: needs.validate-wsclean.result == 'success'
+    uses: ./.github/workflows/build_wsclean.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['wsclean'].build_number) }}
+    secrets: inherit
+
+  validate-oskar:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['oskar'] != null
+    uses: ./.github/workflows/build_oskar.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['oskar'].build_number) }}
+
+  publish-oskar:
+    needs: [plan, validate-oskar]
+    if: needs.validate-oskar.result == 'success'
+    uses: ./.github/workflows/build_oskar.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['oskar'].build_number) }}
+    secrets: inherit
+
+  validate-oskarpy:
+    needs: [plan, publish-oskar]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.targets)['oskarpy'] != null &&
+      (needs.publish-oskar.result == 'success' || (needs.publish-oskar.result == 'skipped' && fromJSON(needs.plan.outputs.targets)['oskar'] == null))
+    uses: ./.github/workflows/build_oskar_py.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['oskarpy'].build_number) }}
+
+  publish-oskarpy:
+    needs: [plan, validate-oskarpy]
+    if: needs.validate-oskarpy.result == 'success'
+    uses: ./.github/workflows/build_oskar_py.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['oskarpy'].build_number) }}
+    secrets: inherit
+
+  validate-finufft:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['finufft'] != null
+    uses: ./.github/workflows/build_finufft.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['finufft'].build_number) }}
+
+  publish-finufft:
+    needs: [plan, validate-finufft]
+    if: needs.validate-finufft.result == 'success'
+    uses: ./.github/workflows/build_finufft.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['finufft'].build_number) }}
+    secrets: inherit
+
+  validate-bdsf:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['bdsf'] != null
+    uses: ./.github/workflows/build_PyBDSF.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['bdsf'].build_number) }}
+
+  publish-bdsf:
+    needs: [plan, validate-bdsf]
+    if: needs.validate-bdsf.result == 'success'
+    uses: ./.github/workflows/build_PyBDSF.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['bdsf'].build_number) }}
+    secrets: inherit
+
+  validate-ska-telmodel:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['ska-telmodel'] != null
+    uses: ./.github/workflows/build_SKA_Telmodel.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-telmodel'].build_number) }}
+
+  publish-ska-telmodel:
+    needs: [plan, validate-ska-telmodel]
+    if: needs.validate-ska-telmodel.result == 'success'
+    uses: ./.github/workflows/build_SKA_Telmodel.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-telmodel'].build_number) }}
+    secrets: inherit
+
+  validate-ska-sdp-datamodels:
+    needs: [plan, publish-ska-telmodel]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.targets)['ska-sdp-datamodels'] != null &&
+      (needs.publish-ska-telmodel.result == 'success' || (needs.publish-ska-telmodel.result == 'skipped' && fromJSON(needs.plan.outputs.targets)['ska-telmodel'] == null))
+    uses: ./.github/workflows/build_SKA_SDP_Datamodel.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-sdp-datamodels'].build_number) }}
+
+  publish-ska-sdp-datamodels:
+    needs: [plan, validate-ska-sdp-datamodels]
+    if: needs.validate-ska-sdp-datamodels.result == 'success'
+    uses: ./.github/workflows/build_SKA_SDP_Datamodel.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-sdp-datamodels'].build_number) }}
+    secrets: inherit
+
+  validate-ska-sdp-func:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['ska-sdp-func'] != null
+    uses: ./.github/workflows/build_SKA_SDP_Func_Native.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-sdp-func'].build_number) }}
+
+  publish-ska-sdp-func:
+    needs: [plan, validate-ska-sdp-func]
+    if: needs.validate-ska-sdp-func.result == 'success'
+    uses: ./.github/workflows/build_SKA_SDP_Func_Native.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-sdp-func'].build_number) }}
+    secrets: inherit
+
+  validate-ska-sdp-func-python:
+    needs:
+      - plan
+      - publish-ska-sdp-datamodels
+      - publish-ska-sdp-func
+      - publish-ska-telmodel
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.targets)['ska-sdp-func-python'] != null &&
+      (needs.publish-ska-sdp-datamodels.result == 'success' || (needs.publish-ska-sdp-datamodels.result == 'skipped' && fromJSON(needs.plan.outputs.targets)['ska-sdp-datamodels'] == null)) &&
+      (needs.publish-ska-sdp-func.result == 'success' || (needs.publish-ska-sdp-func.result == 'skipped' && fromJSON(needs.plan.outputs.targets)['ska-sdp-func'] == null)) &&
+      (needs.publish-ska-telmodel.result == 'success' || (needs.publish-ska-telmodel.result == 'skipped' && fromJSON(needs.plan.outputs.targets)['ska-telmodel'] == null))
+    uses: ./.github/workflows/build_SKA_SDP_Func_Python.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-sdp-func-python'].build_number) }}
+
+  publish-ska-sdp-func-python:
+    needs: [plan, validate-ska-sdp-func-python]
+    if: needs.validate-ska-sdp-func-python.result == 'success'
+    uses: ./.github/workflows/build_SKA_SDP_Func_Python.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['ska-sdp-func-python'].build_number) }}
+    secrets: inherit
+
+  validate-eidos:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['eidos'] != null
+    uses: ./.github/workflows/build_eidos.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['eidos'].build_number) }}
+
+  publish-eidos:
+    needs: [plan, validate-eidos]
+    if: needs.validate-eidos.result == 'success'
+    uses: ./.github/workflows/build_eidos.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['eidos'].build_number) }}
+    secrets: inherit
+
+  validate-seqfile:
+    needs: plan
+    if: >-
+      fromJSON(needs.plan.outputs.targets)['seqfile'] != null
+    uses: ./.github/workflows/build_seqfile.yml
+    with:
+      label: main
+      dev: false
+      publish: false
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['seqfile'].build_number) }}
+
+  publish-seqfile:
+    needs: [plan, validate-seqfile]
+    if: needs.validate-seqfile.result == 'success'
+    uses: ./.github/workflows/build_seqfile.yml
+    with:
+      label: main
+      dev: false
+      publish: true
+      checkoutRef: ${{ github.sha }}
+      buildNumber: ${{ format('{0}', fromJSON(needs.plan.outputs.targets)['seqfile'].build_number) }}
+    secrets: inherit
+
+  verify-publication:
+    name: Verify published dependency releases
+    needs:
+      - plan
+      - publish-aotools
+      - publish-tools21cm
+      - publish-idg
+      - publish-everybeam
+      - publish-wsclean
+      - publish-oskar
+      - publish-oskarpy
+      - publish-finufft
+      - publish-bdsf
+      - publish-ska-telmodel
+      - publish-ska-sdp-datamodels
+      - publish-ska-sdp-func
+      - publish-ska-sdp-func-python
+      - publish-eidos
+      - publish-seqfile
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.targets != '{}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify publication completeness
+        env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          PYTHONPATH=.github/scripts python - <<'PYTHON'
+          import json
+          import os
+          import time
+
+          from publication_plan import verify_publication_targets
+
+          targets = json.loads(os.environ["TARGETS"])
+
+          for attempt in range(1, 4):
+              try:
+                  verify_publication_targets(targets)
+                  break
+              except (ValueError, OSError) as error:
+                  if attempt == 3:
+                      raise
+                  print(f"Verification attempt {attempt} failed: {error}")
+                  time.sleep(30)
+          PYTHON

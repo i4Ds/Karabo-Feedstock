@@ -1418,6 +1418,20 @@ class TestFFTWPreparation(unittest.TestCase):
         self.release.write_text(self.release_original, encoding="utf-8")
         self.recipe = self.root / 'finufft/meta.yaml'
         self.recipe.parent.mkdir()
+        self.finufft_release = self.root / "finufft/release.json"
+        self.finufft_original = {
+            "version": "2.2.0",
+            "build_number": 2,
+            "wheel": {
+                "filename": "finufft.whl",
+                "url": "https://files.pythonhosted.org/finufft.whl",
+                "sha256": "a" * 64,
+            },
+        }
+        self.finufft_release.write_text(
+            self.planner.json.dumps(self.finufft_original, indent=2) + "\n",
+            encoding="utf-8",
+        )
         self.pins = 'build:\n  - fftw =={{ FFTW3_VERSION_ALT }}\nhost:\n  - fftw =={{ FFTW3_VERSION_ALT }}\nrun:\n  - fftw =={{ FFTW3_VERSION_ALT }}\n'
         self.recipe.write_text(self.pins, encoding='utf-8')
         self.dependency = SimpleNamespace(id='fftw', name='FFTW', source_type='github-tags', repository='FFTW/fftw3', version_variables=('FFTW3_VERSION',), recipes=('finufft/meta.yaml',), version_file='fftw/release.json')
@@ -1430,16 +1444,60 @@ class TestFFTWPreparation(unittest.TestCase):
             verify.assert_called_once_with('3.3.11', 20)
             return changes
 
-    def test_prepares_only_fftw_version(self):
+    def test_prepares_fftw_version_and_finufft_build(self):
         changes = self.prepare()
+
         self.assertEqual(
-            changes,
-            {self.release: (self.release_original, self.release_updated)},
+            set(changes),
+            {self.release, self.finufft_release},
         )
+        self.assertEqual(
+            changes[self.release],
+            (self.release_original, self.release_updated),
+        )
+
+        original, updated = changes[self.finufft_release]
+        self.assertEqual(
+            self.planner.json.loads(original),
+            self.finufft_original,
+        )
+        expected = dict(self.finufft_original)
+        expected["build_number"] = 3
+
+        self.assertEqual(
+            self.planner.json.loads(updated),
+            expected,
+        )
+
         self.planner.validate_upgrade_paths(self.root, changes)
         self.assertEqual(self.release.read_text(), self.release_original)
+        self.assertEqual(
+            self.planner.json.loads(self.finufft_release.read_text()),
+            self.finufft_original,
+        )
         self.assertEqual(self.recipe.read_text(), self.pins)
         self.assertEqual(self.path.read_text(), self.original)
+
+    def test_rejects_invalid_finufft_metadata(self):
+        for data in (
+            [],
+            {},
+            {"version": "invalid", "build_number": 2},
+            {"version": "2.2.0", "build_number": -1},
+            {"version": "2.2.0", "build_number": True},
+            {"version": "2.2.0", "build_number": "2"},
+        ):
+            with self.subTest(data=data):
+                self.finufft_release.write_text(
+                    self.planner.json.dumps(data)
+                )
+                with self.assertRaises(self.planner.ScanError):
+                    self.prepare()
+
+    def test_rejects_malformed_finufft_json(self):
+        self.finufft_release.write_text("{invalid")
+        with self.assertRaises(self.planner.ScanError):
+            self.prepare()
 
     def test_rejects_invalid_registry(self):
         self.dependency.repository = 'unexpected/repo'
@@ -1481,12 +1539,22 @@ class TestFFTWPreparation(unittest.TestCase):
 
     def test_main_read_only(self):
         self.run_main()
+        self.assertEqual(
+            self.planner.json.loads(self.finufft_release.read_text()),
+            self.finufft_original,
+        )
         self.assertEqual(self.path.read_text(), self.original)
         self.assertEqual(self.recipe.read_text(), self.pins)
         self.assertEqual(self.release.read_text(), self.release_original)
 
     def test_main_write(self):
         self.run_main(write=True)
+        expected = dict(self.finufft_original)
+        expected["build_number"] = 3
+        self.assertEqual(
+            self.planner.json.loads(self.finufft_release.read_text()),
+            expected,
+        )
         self.assertEqual(self.path.read_text(), self.original)
         self.assertEqual(self.release.read_text(), self.release_updated)
         self.assertEqual(self.recipe.read_text(), self.pins)

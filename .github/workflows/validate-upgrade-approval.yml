@@ -143,7 +143,7 @@ jobs:
               expected='oskar/release.json'
               ;;
             fftw)
-              expected='fftw/release.json'
+              expected=$(printf '%s\n' 'fftw/release.json' 'finufft/release.json' | sort)
               ;;
             ska-telmodel|ska-sdp-datamodels|ska-sdp-func|ska-sdp-func-python)
               expected="$DEPENDENCY/release.json"

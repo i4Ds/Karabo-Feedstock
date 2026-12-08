@@ -289,7 +289,8 @@ def main(argv: list[str] | None = None) -> None:
                 f"✅ {message}. Approval was verified. "
                 "Next: automated Draft PR preparation and centralized CI "
                 "validation. Manual review and merge are required. "
-                "Packages are not automatically published."
+                "After merge to main, selected managed releases are "
+                "automatically built, validated and published to Anaconda."
             )
         },
     )
