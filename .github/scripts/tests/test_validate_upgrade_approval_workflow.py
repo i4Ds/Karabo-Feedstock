@@ -303,6 +303,38 @@ class TestUpgradeApprovalWorkflow(unittest.TestCase):
         )
         self.assertIn('-f pr_number="$PR_NUMBER"', step["run"])
 
+    def test_pr_conflict_guard(self):
+        guard = self.get_step("Check upgrade PR conflicts")
+        self.assertIn("check_upgrade_pr.py", guard["run"])
+        self.assertEqual(guard["id"], "pr_guard")
+        for name in ("Prepare dependency upgrade", "Verify changed files"):
+            step = self.get_step(name)
+            self.assertLess(self.job["steps"].index(guard), self.job["steps"].index(step))
+            self.assertEqual(step["if"], "steps.pr_guard.outputs.decision == 'create'")
+
+    def test_dependency_concurrency(self):
+        self.assertEqual(self.job["concurrency"]["group"],
+                         "dependency-upgrade-${{ needs.verify.outputs.dependency }}")
+        self.assertIs(self.job["concurrency"]["cancel-in-progress"], False)
+
+    def test_final_safety_gate(self):
+        steps = self.job["steps"]
+        names = ("Verify changed files", "Final approval revalidation",
+                 "Final upgrade PR conflict check", "Create Draft PR")
+        positions = [steps.index(self.get_step(name)) for name in names]
+        self.assertEqual(positions, list(range(positions[0], positions[0] + 4)))
+        approval = self.get_step(names[1])
+        guard = self.get_step(names[2])
+        for step, original in ((approval, "Revalidate approval"),
+                               (guard, "Check upgrade PR conflicts")):
+            self.assertEqual(step["run"], self.get_step(original)["run"])
+            self.assertEqual(step["env"], self.get_step(original)["env"])
+            self.assertEqual(step["if"], "steps.pr_guard.outputs.decision == 'create'")
+        self.assertEqual(guard["id"], "final_pr_guard")
+        self.assertEqual(self.get_step(names[3])["if"],
+                         "steps.pr_guard.outputs.decision == 'create' && "
+                         "steps.final_pr_guard.outputs.decision == 'create'")
+
     def test_no_automatic_merge(self):
         self.assertNotRegex(
             self.source,

@@ -29,9 +29,32 @@ def marker(dependency_id: str) -> str:
     return f"{CANDIDATE_PREFIX}{dependency_id} -->"
 
 
-def issue_version(body: str) -> str | None:
-    match = re.search(r"<!-- karabo-upgrade-version:v1 ([0-9][0-9A-Za-z.+-]*) -->", body)
-    return match.group(1) if match else None
+def parse_candidate_metadata(body: str) -> tuple[str, str]:
+    """Require exactly one valid dependency and version marker."""
+    if not isinstance(body, str):
+        raise ScanError("Invalid candidate issue body")
+
+    dependency_matches = re.findall(
+        r"<!-- karabo-upgrade-candidate:v1 ([a-z0-9][a-z0-9-]*) -->", body
+    )
+    version_matches = re.findall(
+        r"<!-- karabo-upgrade-version:v1 ([0-9][0-9A-Za-z.+-]*) -->", body
+    )
+    if (
+        len(re.findall(r"<!--\s*karabo-upgrade-candidate", body)) != 1
+        or len(dependency_matches) != 1
+    ):
+        raise ScanError("Expected exactly one valid dependency marker")
+    if (
+        len(re.findall(r"<!--\s*karabo-upgrade-version", body)) != 1
+        or len(version_matches) != 1
+    ):
+        raise ScanError("Expected exactly one valid candidate version marker")
+    return dependency_matches[0], version_matches[0]
+
+
+def issue_version(body: str) -> str:
+    return parse_candidate_metadata(body)[1]
 
 
 def candidate_body(dependency, current: str, latest: str) -> str:
@@ -50,8 +73,8 @@ def candidate_body(dependency, current: str, latest: str) -> str:
         "- [ ] Check upstream release notes and existing patches", "",
         "### Decision", "",
         f"Apply `{APPROVED}` to authorize *preparation* of this upgrade, or `{DEFERRED}` to postpone it.",
-        "Approving does **not** create a PR, run a package build, merge, or publish.",
-        "After approval, launch the existing Karabo Feedstock Maintainer agent for this one dependency group.",
+        "Approval triggers automated verification and, if successful, preparation of a Draft PR.",
+        "The Draft PR undergoes centralized CI validation and requires manual review and merge. Packages are not automatically published.",
         "", f"**Registry notes:** {dependency.notes or 'None'}", "",
     ])
 
@@ -81,14 +104,12 @@ def all_candidate_issues(
                 continue
 
             body = issue.get("body") or ""
-            match = re.search(
-                r"<!-- karabo-upgrade-candidate:v1 ([a-z0-9-]+) -->",
-                body,
-            )
-            if not match:
+            if (
+                not re.search(r"<!--\s*karabo-upgrade-(?:candidate|version)", body)
+            ):
                 continue
 
-            dep_id = match.group(1)
+            dep_id, _ = parse_candidate_metadata(body)
             creator = (issue.get("user") or {}).get("login", "")
 
             if creator != "github-actions[bot]":

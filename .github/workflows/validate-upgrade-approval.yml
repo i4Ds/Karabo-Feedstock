@@ -54,6 +54,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    concurrency:
+      group: dependency-upgrade-${{ needs.verify.outputs.dependency }}
+      cancel-in-progress: false
+
     permissions:
       actions: write
       contents: write
@@ -85,7 +89,21 @@ jobs:
             --expected-version "$EXPECTED_VERSION" \
             --expected-issue-number "$EXPECTED_ISSUE_NUMBER"
 
+      - name: Check upgrade PR conflicts
+        id: pr_guard
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPENDENCY: ${{ needs.verify.outputs.dependency }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          ISSUE_NUMBER: ${{ needs.verify.outputs.issue_number }}
+        run: |
+          python .github/scripts/check_upgrade_pr.py \
+            --dependency "$DEPENDENCY" \
+            --version "$VERSION" \
+            --issue "$ISSUE_NUMBER"
+
       - name: Prepare dependency upgrade
+        if: steps.pr_guard.outputs.decision == 'create'
         env:
           DEPENDENCY: ${{ needs.verify.outputs.dependency }}
           VERSION: ${{ needs.verify.outputs.version }}
@@ -96,6 +114,7 @@ jobs:
             --write
 
       - name: Verify changed files
+        if: steps.pr_guard.outputs.decision == 'create'
         shell: bash
         env:
           DEPENDENCY: ${{ needs.verify.outputs.dependency }}
@@ -169,7 +188,36 @@ jobs:
             printf '%s\n' "$actual"
             exit 1
           }
+      - name: Final approval revalidation
+        if: steps.pr_guard.outputs.decision == 'create'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_DEPENDENCY: ${{ needs.verify.outputs.dependency }}
+          EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
+          EXPECTED_ISSUE_NUMBER: ${{ needs.verify.outputs.issue_number }}
+        run: |
+          python .github/scripts/approve_dependency_upgrade.py \
+            --verify-only \
+            --expected-dependency "$EXPECTED_DEPENDENCY" \
+            --expected-version "$EXPECTED_VERSION" \
+            --expected-issue-number "$EXPECTED_ISSUE_NUMBER"
+
+      - name: Final upgrade PR conflict check
+        id: final_pr_guard
+        if: steps.pr_guard.outputs.decision == 'create'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPENDENCY: ${{ needs.verify.outputs.dependency }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          ISSUE_NUMBER: ${{ needs.verify.outputs.issue_number }}
+        run: |
+          python .github/scripts/check_upgrade_pr.py \
+            --dependency "$DEPENDENCY" \
+            --version "$VERSION" \
+            --issue "$ISSUE_NUMBER"
+
       - name: Create Draft PR
+        if: steps.pr_guard.outputs.decision == 'create' && steps.final_pr_guard.outputs.decision == 'create'
         id: create_pr
         uses: peter-evans/create-pull-request@v7
         with:

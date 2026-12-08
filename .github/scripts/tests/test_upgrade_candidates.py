@@ -12,6 +12,7 @@ from upgrade_candidates import (
     candidate_body,
     issue_version,
     marker,
+    parse_candidate_metadata,
     synchronize,
 )
 from approve_dependency_upgrade import (
@@ -239,6 +240,118 @@ class UpgradeCandidateTests(unittest.TestCase):
         candidates = all_candidate_issues(client)
 
         self.assertEqual(candidates["oskar"]["number"], 124)
+
+    def test_candidate_metadata_rejects_ambiguous_markers(self):
+        body = candidate_body(self.dep, "2.12.2", "2.13.0")
+        self.assertEqual(parse_candidate_metadata(body), ("oskar", "2.13.0"))
+        for suffix in (
+            marker("oskar"),
+            marker("unknown"),
+            "<!-- karabo-upgrade-candidate:v1 INVALID -->",
+            "<!-- karabo-upgrade-version:v1 2.13.0 -->",
+            "<!-- karabo-upgrade-version:v1 2.14.0 -->",
+            "<!-- karabo-upgrade-version:v1 invalid -->",
+        ):
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(ScanError):
+                    parse_candidate_metadata(body + "\n" + suffix)
+
+    def test_candidate_metadata_rejects_malformed_marker_whitespace(self):
+        body = candidate_body(self.dep, "2.12.2", "2.13.0")
+        for marker_text in (marker("oskar"),
+                            "<!-- karabo-upgrade-version:v1 2.13.0 -->"):
+            for whitespace in ("", "  ", "\t", "\n"):
+                malformed = marker_text.replace("<!-- ", "<!--" + whitespace, 1)
+                with self.subTest(marker=malformed):
+                    with self.assertRaises(ScanError):
+                        parse_candidate_metadata(body + "\n" + malformed)
+                    with self.assertRaises(ScanError):
+                        parse_candidate_metadata(body.replace(marker_text, malformed))
+
+    def test_discovery_rejects_whitespace_only_malformed_marker(self):
+        client = Mock()
+        issue = self.candidate_issue()
+        issue["body"] = "<!--  karabo-upgrade-candidate:v1 oskar -->"
+        client._request.return_value = [issue]
+        with self.assertRaises(ScanError):
+            all_candidate_issues(client)
+
+    def test_candidate_metadata_requires_both_markers(self):
+        for body in (None, "", marker("oskar"),
+                     "<!-- karabo-upgrade-version:v1 2.13.0 -->"):
+            with self.subTest(body=body):
+                with self.assertRaises(ScanError):
+                    parse_candidate_metadata(body)
+
+    def test_discovery_rejects_malformed_candidate(self):
+        client = Mock()
+        issue = self.candidate_issue()
+        issue["body"] += "\n" + marker("oskar")
+        client._request.return_value = [issue]
+        with self.assertRaises(ScanError):
+            all_candidate_issues(client)
+
+    def test_discovery_ignores_unrelated_issue(self):
+        client = Mock()
+        client._request.return_value = [{"body": "Ordinary issue"}]
+        self.assertEqual(all_candidate_issues(client), {})
+
+    def approval_fixture(self):
+        import json
+
+        issue = self.candidate_issue(labels=[{"name": "upgrade:approved"}])
+        event = {
+            "action": "labeled",
+            "label": {"name": "upgrade:approved"},
+            "sender": {"login": "reviewer"},
+            "issue": {"number": issue["number"], "body": issue["body"]},
+        }
+        client = Mock()
+        client._request.side_effect = [issue, {"permission": "write"}]
+        client.find_open_issue.return_value = {
+            "body": "<!-- karabo-scan-state:v1 " + json.dumps({
+                "schema_version": 1, **self.state,
+            }) + " -->",
+        }
+        return event, issue, client
+
+    def test_approval_rejects_missing_original_body(self):
+        event, _, client = self.approval_fixture()
+        del event["issue"]["body"]
+        with self.assertRaises(ScanError):
+            validate_approval(event, client, self.registry)
+        client._request.assert_not_called()
+
+    def test_approval_rejects_old_event_for_newly_approved_version(self):
+        event, _, client = self.approval_fixture()
+        event["issue"]["body"] = candidate_body(self.dep, "2.12.2", "2.12.9")
+        with self.assertRaisesRegex(ScanError, "Original approval event"):
+            validate_approval(event, client, self.registry)
+
+    def test_approval_rejects_changed_dependency(self):
+        event, _, client = self.approval_fixture()
+        event["issue"]["body"] = event["issue"]["body"].replace(
+            marker("oskar"), marker("aotools")
+        )
+        with self.assertRaisesRegex(ScanError, "Original approval event"):
+            validate_approval(event, client, self.registry)
+
+    def test_approval_rejects_ambiguous_event_or_current_body(self):
+        for target in ("event", "current"):
+            with self.subTest(target=target):
+                event, issue, client = self.approval_fixture()
+                body_owner = event["issue"] if target == "event" else issue
+                body_owner["body"] += "\n" + marker("oskar")
+                with self.assertRaises(ScanError):
+                    validate_approval(event, client, self.registry)
+
+    def test_approval_rejects_scan_version_mismatch(self):
+        event, _, client = self.approval_fixture()
+        client.find_open_issue.return_value["body"] = (
+            client.find_open_issue.return_value["body"].replace("2.13.0", "2.14.0")
+        )
+        with self.assertRaisesRegex(ScanError, "candidate version is stale"):
+            validate_approval(event, client, self.registry)
 
     def test_approval_requires_current_candidate_and_writer(self):
         client = Mock()

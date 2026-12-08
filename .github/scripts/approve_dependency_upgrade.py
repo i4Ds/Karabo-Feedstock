@@ -14,7 +14,7 @@ from dependency_scan import (
     load_registry,
     read_scan_state,
 )
-from upgrade_candidates import APPROVED, marker, issue_version
+from upgrade_candidates import APPROVED, parse_candidate_metadata
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,8 @@ def validate_approval(
         or "pull_request" in event_issue
     ):
         raise ScanError("approval must target a valid issue")
+
+    event_candidate = parse_candidate_metadata(event_issue.get("body"))
 
     # 2. Fetch the current issue directly from GitHub.
     issue = client._request("GET", f"/issues/{issue_no}")
@@ -92,12 +94,15 @@ def validate_approval(
         )
 
     # 5. Identify exactly one active dependency.
-    body = issue.get("body") or ""
+    dependency_id, version = parse_candidate_metadata(issue.get("body"))
+
+    if (dependency_id, version) != event_candidate:
+        raise ScanError("Original approval event does not match current candidate")
 
     matching = [
         dependency
         for dependency in registry.dependencies
-        if marker(dependency.id) in body
+        if dependency.id == dependency_id
     ]
 
     if (
@@ -109,10 +114,6 @@ def validate_approval(
         )
 
     dependency = matching[0]
-    version = issue_version(body)
-
-    if not version:
-        raise ScanError("candidate issue has no valid target version")
 
     # 6. Verify the candidate against the latest weekly scan.
     tracking = client.find_open_issue(TRACKING_MARKER)
@@ -286,10 +287,9 @@ def main(argv: list[str] | None = None) -> None:
             "body": (
                 f"{approval_marker}\n"
                 f"✅ {message}. Approval was verified. "
-                "Next: initiate the configured maintainer agent "
-                "for this dependency, then review its draft PR. "
-                "No agent task, build, merge or publication "
-                "was automatically started."
+                "Next: automated Draft PR preparation and centralized CI "
+                "validation. Manual review and merge are required. "
+                "Packages are not automatically published."
             )
         },
     )
