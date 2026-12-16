@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 10
 
     concurrency:
-      group: dependency-upgrade-${{ needs.verify.outputs.dependency }}
+      group: dependency-upgrade-${{ (needs.verify.outputs.dependency == 'everybeam' || needs.verify.outputs.dependency == 'wsclean') && 'everybeam-wsclean' || needs.verify.outputs.dependency }}
       cancel-in-progress: false
 
     permissions:
