@@ -28,6 +28,7 @@ jobs:
       dependency: ${{ steps.approval.outputs.dependency }}
       version: ${{ steps.approval.outputs.version }}
       issue_number: ${{ steps.approval.outputs.issue_number }}
+      downstream_version: ${{ steps.approval.outputs.downstream_version }}
 
     steps:
       - uses: actions/checkout@v4
@@ -82,12 +83,14 @@ jobs:
           EXPECTED_DEPENDENCY: ${{ needs.verify.outputs.dependency }}
           EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
           EXPECTED_ISSUE_NUMBER: ${{ needs.verify.outputs.issue_number }}
+          EXPECTED_DOWNSTREAM_VERSION: ${{ needs.verify.outputs.downstream_version }}
         run: |
           python .github/scripts/approve_dependency_upgrade.py \
             --verify-only \
             --expected-dependency "$EXPECTED_DEPENDENCY" \
             --expected-version "$EXPECTED_VERSION" \
-            --expected-issue-number "$EXPECTED_ISSUE_NUMBER"
+            --expected-issue-number "$EXPECTED_ISSUE_NUMBER" \
+            --expected-downstream-version "$EXPECTED_DOWNSTREAM_VERSION"
 
       - name: Check upgrade PR conflicts
         id: pr_guard
@@ -107,10 +110,12 @@ jobs:
         env:
           DEPENDENCY: ${{ needs.verify.outputs.dependency }}
           VERSION: ${{ needs.verify.outputs.version }}
+          DOWNSTREAM_VERSION: ${{ needs.verify.outputs.downstream_version }}
         run: |
           python .github/scripts/prepare_dependency_upgrade.py \
             --dependency "$DEPENDENCY" \
             --version "$VERSION" \
+            --expected-downstream-version "$DOWNSTREAM_VERSION" \
             --write
 
       - name: Verify changed files
@@ -118,6 +123,7 @@ jobs:
         shell: bash
         env:
           DEPENDENCY: ${{ needs.verify.outputs.dependency }}
+          DOWNSTREAM_VERSION: ${{ needs.verify.outputs.downstream_version }}
         run: |
           set -euo pipefail
           git diff --check
@@ -132,9 +138,22 @@ jobs:
               expected='idg/release.json'
               ;;
             everybeam)
-              expected=$(printf '%s\n' \
-                'everybeam/meta.yaml' \
-                'everybeam/release.json' | sort)
+              current_wsclean=$(git show HEAD:wsclean/release.json | python -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+              prepared_wsclean=$(python -c 'import json; print(json.load(open("wsclean/release.json"))["version"])')
+
+              [[ -n "$DOWNSTREAM_VERSION" ]]
+              [[ "$prepared_wsclean" == "$DOWNSTREAM_VERSION" ]]
+
+              expected_files=(
+                'everybeam/meta.yaml'
+                'everybeam/release.json'
+              )
+
+              if [[ "$current_wsclean" != "$DOWNSTREAM_VERSION" ]]; then
+                expected_files+=('wsclean/release.json')
+              fi
+
+              expected=$(printf '%s\n' "${expected_files[@]}" | sort)
               ;;
             wsclean)
               expected='wsclean/release.json'
@@ -195,12 +214,14 @@ jobs:
           EXPECTED_DEPENDENCY: ${{ needs.verify.outputs.dependency }}
           EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
           EXPECTED_ISSUE_NUMBER: ${{ needs.verify.outputs.issue_number }}
+          EXPECTED_DOWNSTREAM_VERSION: ${{ needs.verify.outputs.downstream_version }}
         run: |
           python .github/scripts/approve_dependency_upgrade.py \
             --verify-only \
             --expected-dependency "$EXPECTED_DEPENDENCY" \
             --expected-version "$EXPECTED_VERSION" \
-            --expected-issue-number "$EXPECTED_ISSUE_NUMBER"
+            --expected-issue-number "$EXPECTED_ISSUE_NUMBER" \
+            --expected-downstream-version "$EXPECTED_DOWNSTREAM_VERSION"
 
       - name: Final upgrade PR conflict check
         id: final_pr_guard

@@ -1142,7 +1142,8 @@ def prepare_eidos_changes(root, registry, dependency, current, target):
 
 
 def prepare_everybeam_coordinated_changes(
-    root, registry, dependency, current, target, build_versions
+    root, registry, dependency, current, target, build_versions,
+    expected_downstream_version=None,
 ):
     """Prepare EveryBeam and any required WSClean upgrade."""
 
@@ -1178,6 +1179,14 @@ def prepare_everybeam_coordinated_changes(
         http=http,
         max_pages=registry.settings.max_pages,
     )
+
+    if (
+        expected_downstream_version is not None
+        and selected != expected_downstream_version
+    ):
+        raise ScanError(
+            "Resolved WSClean version differs from the approved target"
+        )
 
     changes = prepare_everybeam_changes(
         root, registry, dependency, current, target
@@ -1222,6 +1231,10 @@ def main(
 
     parser.add_argument("--dependency", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument(
+        "--expected-downstream-version",
+        default=None,
+    )
     parser.add_argument(
         "--write",
         action="store_true",
@@ -1493,6 +1506,7 @@ def main(
         changes = prepare_everybeam_coordinated_changes(
             root, registry, dependency, current,
             target.text, build_versions,
+            expected_downstream_version=args.expected_downstream_version,
         )
         validate_upgrade_paths(root, changes)
 

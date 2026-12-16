@@ -11,12 +11,15 @@ from pathlib import Path
 import argparse
 
 from dependency_scan import (
-    GitHubIssueClient, ScanError, load_registry, load_declared_versions,
+    GitHubIssueClient, HttpClient, ScanError, load_registry, load_declared_versions,
     read_scan_state, validate_registry, TRACKING_MARKER,
 )
 
+from dependency_compatibility import resolve_wsclean_version
+
 CANDIDATE_PREFIX = "<!-- karabo-upgrade-candidate:v1 "
 VERSION_PREFIX = "<!-- karabo-upgrade-version:v1 "
+DOWNSTREAM_PREFIX = "<!-- karabo-upgrade-downstream:v1 "
 PENDING = "upgrade:pending"
 APPROVED = "upgrade:approved"
 DEFERRED = "upgrade:deferred"
@@ -53,11 +56,126 @@ def parse_candidate_metadata(body: str) -> tuple[str, str]:
     return dependency_matches[0], version_matches[0]
 
 
+def parse_downstream_metadata(body: str) -> tuple[str, str] | None:
+    """Read the explicitly resolved downstream target."""
+    dependency, _ = parse_candidate_metadata(body)
+
+    markers = re.findall(
+        r"<!--\s*karabo-upgrade-downstream", body
+    )
+
+    matches = re.findall(
+        r"<!-- karabo-upgrade-downstream:v1 "
+        r"([a-z0-9][a-z0-9-]*) "
+        r"([0-9]+\.[0-9]+\.[0-9]+) -->",
+        body,
+    )
+
+    if not markers:
+        return None
+
+    if len(markers) != 1 or len(matches) != 1:
+        raise ScanError(
+            "Expected exactly one valid downstream marker"
+        )
+
+    downstream, version = matches[0]
+
+    if dependency != "everybeam" or downstream != "wsclean":
+        raise ScanError(
+            "Unexpected coordinated dependency"
+        )
+
+    if not version.endswith(".0"):
+        raise ScanError(
+            "Unsupported WSClean release version"
+        )
+
+    return downstream, version
+
+
 def issue_version(body: str) -> str:
     return parse_candidate_metadata(body)[1]
 
 
-def candidate_body(dependency, current: str, latest: str) -> str:
+def resolve_candidate_downstream(
+    registry, state: dict, dependency, latest: str
+) -> tuple[str, str, str] | None:
+    """Resolve the downstream version before requesting approval."""
+
+    if dependency.id != "everybeam":
+        return None
+
+    if "wsclean" not in dependency.downstream:
+        raise ScanError(
+            "EveryBeam must declare WSClean as a downstream dependency"
+        )
+
+    matches = [
+        dep for dep in registry.dependencies
+        if dep.id == "wsclean"
+    ]
+
+    if len(matches) != 1:
+        raise ScanError(
+            "Expected exactly one WSClean registry entry"
+        )
+
+    current = (
+        state["dependencies"]
+        .get("wsclean", {})
+        .get("configured", {})
+        .get("WSCLEAN_VERSION")
+    )
+
+    if not isinstance(current, str) or not current:
+        raise ScanError(
+            "Missing configured WSClean version in scan state"
+        )
+
+    http = HttpClient(timeout=registry.settings.http_timeout_seconds)
+
+    target = resolve_wsclean_version(
+        matches[0],
+        current,
+        latest,
+        http,
+        registry.settings.max_pages,
+    )
+
+    return "wsclean", current, target
+
+
+def candidate_body(
+    dependency,
+    current: str,
+    latest: str,
+    downstream: tuple[str, str, str] | None = None,
+) -> str:
+    coordinated = []
+
+    if downstream is not None:
+        dep_id, current_version, target_version = downstream
+
+        coordinated = [
+            f"{DOWNSTREAM_PREFIX}{dep_id} {target_version} -->",
+            "",
+            "### Coordinated compatibility plan",
+            "",
+            f"**Downstream dependency:** {dep_id}",
+            f"**Current version:** `{current_version}`",
+            f"**Compatible target:** `{target_version}`",
+            "",
+            (
+                "The current downstream version can be retained."
+                if current_version == target_version
+                else "A coordinated downstream upgrade is required."
+            ),
+            "",
+            "Approval authorizes both declared target versions.",
+            "",
+        ]
+
     return "\n".join([
         marker(dependency.id),
         f"{VERSION_PREFIX}{latest} -->",
@@ -66,6 +184,7 @@ def candidate_body(dependency, current: str, latest: str) -> str:
         f"**Current:** `{current}`", f"**Candidate:** `{latest}`",
         f"**Upstream releases:** {dependency.release_page}",
         f"**Relevant recipes:** {', '.join(f'`{p}`' for p in dependency.recipes) or 'shared build configuration'}", "",
+        *coordinated,
         "### Review before approval", "",
         "- [ ] Confirm Karabo-Pipeline or a Feedstock consumer still needs this dependency",
         "- [ ] Check Python 3.12 and NumPy 2.x compatibility (including compiled ABI)",
@@ -194,7 +313,19 @@ def synchronize(
             for key, value in entry["configured"].items()
         )
 
-        body = candidate_body(dep, current, latest)
+        downstream = resolve_candidate_downstream(
+            registry, state, dep, latest
+        )
+
+        body = candidate_body(
+            dep, current, latest, downstream
+        )
+
+        expected_downstream = (
+            (downstream[0], downstream[2])
+            if downstream is not None
+            else None
+        )
         title = (
             f"[Upgrade candidate] {dep.name}: "
             f"{current} → {latest}"
@@ -208,7 +339,12 @@ def synchronize(
         if (
             found is not None
             and found["state"] == "closed"
-            and issue_version(found.get("body") or "") != latest
+            and (
+                issue_version(found.get("body") or "") != latest
+                or parse_downstream_metadata(
+                    found.get("body") or ""
+                ) != expected_downstream
+            )
         ):
             found = None
 
@@ -235,7 +371,14 @@ def synchronize(
 
         # Preserve an existing candidate when its version matches.
         # This also preserves manual closure and approval decisions.
-        if existing_version == latest:
+        existing_downstream = parse_downstream_metadata(
+            found.get("body") or ""
+        )
+
+        if (
+            existing_version == latest
+            and existing_downstream == expected_downstream
+        ):
             continue
 
         # An open candidate exists, but its version has changed.

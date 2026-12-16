@@ -14,7 +14,12 @@ from dependency_scan import (
     load_registry,
     read_scan_state,
 )
-from upgrade_candidates import APPROVED, parse_candidate_metadata
+from upgrade_candidates import (
+    APPROVED,
+    parse_candidate_metadata,
+    parse_downstream_metadata,
+    resolve_candidate_downstream,
+)
 
 
 @dataclass(frozen=True)
@@ -23,6 +28,7 @@ class ApprovedUpgrade:
     version: str
     actor: str
     issue_number: int
+    downstream_version: str = ""
 
 
 def validate_approval(
@@ -51,6 +57,7 @@ def validate_approval(
         raise ScanError("approval must target a valid issue")
 
     event_candidate = parse_candidate_metadata(event_issue.get("body"))
+    event_downstream = parse_downstream_metadata(event_issue.get("body"))
 
     # 2. Fetch the current issue directly from GitHub.
     issue = client._request("GET", f"/issues/{issue_no}")
@@ -96,7 +103,12 @@ def validate_approval(
     # 5. Identify exactly one active dependency.
     dependency_id, version = parse_candidate_metadata(issue.get("body"))
 
-    if (dependency_id, version) != event_candidate:
+    current_downstream = parse_downstream_metadata(issue.get("body"))
+
+    if (
+        (dependency_id, version) != event_candidate
+        or current_downstream != event_downstream
+    ):
         raise ScanError("Original approval event does not match current candidate")
 
     matching = [
@@ -135,12 +147,36 @@ def validate_approval(
             "candidate version is stale or no longer an available upgrade"
         )
 
+    # Verify the coordinated compatibility plan.
+    if dependency_id == "everybeam":
+        if current_downstream is None:
+            raise ScanError(
+                "EveryBeam requires an approved WSClean target"
+            )
+
+        resolved = resolve_candidate_downstream(
+            registry, state, dependency, version
+        )
+
+        if (
+            resolved is None
+            or current_downstream != (resolved[0], resolved[2])
+        ):
+            raise ScanError(
+                "Coordinated upgrade plan is stale; fresh approval required"
+            )
+
     # 7. Approval verified. No build or agent is started.
     approval = ApprovedUpgrade(
         dependency_id=dependency.id,
         version=version,
         actor=actor,
         issue_number=issue_no,
+        downstream_version=(
+            current_downstream[1]
+            if current_downstream is not None
+            else ""
+        ),
     )
 
     if structured:
@@ -160,6 +196,10 @@ def export_approval_outputs(approval: ApprovedUpgrade) -> None:
             output.write(f"dependency={approval.dependency_id}\n")
             output.write(f"version={approval.version}\n")
             output.write(f"issue_number={approval.issue_number}\n")
+            if approval.downstream_version:
+                output.write(
+                    f"downstream_version={approval.downstream_version}\n"
+                )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -183,6 +223,10 @@ def main(argv: list[str] | None = None) -> None:
         "--expected-issue-number",
         type=int,
         default=None,
+    )
+    parser.add_argument(
+        "--expected-downstream-version",
+        default="",
     )
     args = parser.parse_args(argv)
 
@@ -223,6 +267,7 @@ def main(argv: list[str] | None = None) -> None:
             approval.dependency_id != args.expected_dependency
             or approval.version != args.expected_version
             or approval.issue_number != args.expected_issue_number
+            or approval.downstream_version != args.expected_downstream_version
         ):
             raise ScanError(
                 "Approval does not match the expected upgrade."
@@ -246,8 +291,14 @@ def main(argv: list[str] | None = None) -> None:
     version = approval.version
 
     # Unique audit marker for this issue and candidate version.
+    audit_version = version
+
+    if approval.downstream_version:
+        audit_version += f":wsclean:{approval.downstream_version}"
+        message += f"; WSClean → {approval.downstream_version}"
+
     approval_marker = (
-        f"<!-- karabo-approval:{issue_no}:{version} -->"
+        f"<!-- karabo-approval:{issue_no}:{audit_version} -->"
     )
 
     # 6. Check existing comments to prevent duplicate audits.

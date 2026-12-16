@@ -13,6 +13,7 @@ from upgrade_candidates import (
     issue_version,
     marker,
     parse_candidate_metadata,
+    parse_downstream_metadata,
     synchronize,
 )
 from approve_dependency_upgrade import (
@@ -468,6 +469,123 @@ class UpgradeCandidateTests(unittest.TestCase):
             validate_approval(event, client, self.registry)
 
 
+class CoordinatedApprovalTests(unittest.TestCase):
+    def setUp(self):
+        import json
+
+        self.dep = SimpleNamespace(
+            id="everybeam",
+            name="EveryBeam",
+            recipes=("everybeam/meta.yaml",),
+            release_page="https://example.org",
+            notes="",
+            source_type="gitlab-tags",
+            downstream=["wsclean"],
+        )
+
+        self.registry = SimpleNamespace(
+            dependencies=[self.dep]
+        )
+
+        self.body = candidate_body(
+            self.dep,
+            "0.8.0",
+            "0.9.1",
+            downstream=("wsclean", "3.7.0", "3.8.0"),
+        )
+
+        self.issue = {
+            "number": 123,
+            "state": "open",
+            "user": {"login": "github-actions[bot]"},
+            "labels": [{"name": "upgrade:approved"}],
+            "body": self.body,
+        }
+
+        self.event = {
+            "action": "labeled",
+            "label": {"name": "upgrade:approved"},
+            "sender": {"login": "reviewer"},
+            "issue": {"number": 123, "body": self.body},
+        }
+
+        self.client = Mock()
+        self.client._request.side_effect = [
+            self.issue,
+            {"permission": "write"},
+        ]
+
+        self.client.find_open_issue.return_value = {
+            "body": "<!-- karabo-scan-state:v1 " + json.dumps({
+                "schema_version": 1,
+                "dependencies": {
+                    "everybeam": {
+                        "status": "update",
+                        "latest": "0.9.1",
+                        "error": "",
+                        "configured": {
+                            "EVERYBEAM_VERSION": "0.8.0"
+                        },
+                    },
+                    "wsclean": {
+                        "status": "update",
+                        "latest": "3.8.0",
+                        "error": "",
+                        "configured": {
+                            "WSCLEAN_VERSION": "3.7.0"
+                        },
+                    },
+                },
+            }) + " -->",
+        }
+
+        patcher = patch(
+            "approve_dependency_upgrade.resolve_candidate_downstream",
+            return_value=("wsclean", "3.7.0", "3.8.0"),
+        )
+        self.resolve = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_accepts_coordinated_approval(self):
+        approval = validate_approval(
+            self.event, self.client, self.registry,
+            structured=True,
+        )
+        self.assertEqual(approval.version, "0.9.1")
+        self.assertEqual(approval.downstream_version, "3.8.0")
+
+    def test_rejects_missing_downstream_approval(self):
+        body = candidate_body(self.dep, "0.8.0", "0.9.1")
+        self.issue["body"] = body
+        self.event["issue"]["body"] = body
+
+        with self.assertRaises(ScanError):
+            validate_approval(
+                self.event, self.client, self.registry
+            )
+
+    def test_rejects_changed_downstream_approval(self):
+        self.issue["body"] = self.body.replace(
+            "wsclean 3.8.0 -->",
+            "wsclean 3.9.0 -->",
+        )
+
+        with self.assertRaises(ScanError):
+            validate_approval(
+                self.event, self.client, self.registry
+            )
+
+    def test_rejects_changed_compatibility_target(self):
+        self.resolve.return_value = (
+            "wsclean", "3.7.0", "3.9.0"
+        )
+
+        with self.assertRaises(ScanError):
+            validate_approval(
+                self.event, self.client, self.registry
+            )
+
+
 class ApprovalEntryPointTests(unittest.TestCase):
     def setUp(self):
         self.event = {
@@ -659,6 +777,97 @@ class ApprovalEntryPointTests(unittest.TestCase):
 
             client._request.assert_not_called()
 
+
+
+class DownstreamMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.body = (
+            "<!-- karabo-upgrade-candidate:v1 everybeam -->\n"
+            "<!-- karabo-upgrade-version:v1 0.9.1 -->\n"
+        )
+
+        self.downstream = (
+            "<!-- karabo-upgrade-downstream:v1 wsclean 3.8.0 -->"
+        )
+
+    def test_valid_downstream_metadata(self):
+        self.assertEqual(
+            parse_downstream_metadata(
+                self.body + self.downstream
+            ),
+            ("wsclean", "3.8.0"),
+        )
+
+    def test_legacy_candidate_has_no_downstream_metadata(self):
+        self.assertIsNone(
+            parse_downstream_metadata(self.body)
+        )
+
+    def test_primary_metadata_remains_backward_compatible(self):
+        self.assertEqual(
+            parse_candidate_metadata(
+                self.body + self.downstream
+            ),
+            ("everybeam", "0.9.1"),
+        )
+
+    def test_duplicate_downstream_marker_rejected(self):
+        with self.assertRaises(ScanError):
+            parse_downstream_metadata(
+                self.body + self.downstream
+                + "\n" + self.downstream
+            )
+
+    def test_conflicting_downstream_marker_rejected(self):
+        with self.assertRaises(ScanError):
+            parse_downstream_metadata(
+                self.body + self.downstream
+                + "\n"
+                + self.downstream.replace("3.8.0", "3.9.0")
+            )
+
+    def test_unexpected_downstream_dependency_rejected(self):
+        with self.assertRaises(ScanError):
+            parse_downstream_metadata(
+                self.body
+                + self.downstream.replace("wsclean", "finufft")
+            )
+
+    def test_unexpected_primary_dependency_rejected(self):
+        with self.assertRaises(ScanError):
+            parse_downstream_metadata(
+                self.body.replace("everybeam", "aotools")
+                + self.downstream
+            )
+
+    def test_invalid_downstream_version_rejected(self):
+        for version in ("invalid", "3.8", "3.8.0rc1", "3.8.1"):
+            with self.subTest(version=version):
+                with self.assertRaises(ScanError):
+                    parse_downstream_metadata(
+                        self.body
+                        + self.downstream.replace("3.8.0", version)
+                    )
+
+    def test_malformed_marker_rejected(self):
+        for whitespace in ("", "  ", "\t", "\n"):
+            with self.subTest(whitespace=whitespace):
+                malformed = self.downstream.replace(
+                    "<!-- ", "<!--" + whitespace, 1
+                )
+                with self.assertRaises(ScanError):
+                    parse_downstream_metadata(
+                        self.body + malformed
+                    )
+
+    def test_future_downstream_version_supported(self):
+        self.assertEqual(
+            parse_downstream_metadata(
+                self.body
+                + self.downstream.replace("3.8.0", "4.2.0")
+            ),
+            ("wsclean", "4.2.0"),
+        )
 
 
 if __name__ == "__main__":

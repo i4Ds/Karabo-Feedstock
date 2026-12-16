@@ -407,7 +407,7 @@ class TestCoordinatedEveryBeamPreparation(unittest.TestCase):
             self.originals[self.root / "wsclean/meta.yaml"],
         )
 
-    def run_cli(self, write=False):
+    def run_cli(self, write=False, expected_downstream_version=None):
         self.start_patch(
             "load_registry",
             return_value=self.registry,
@@ -422,6 +422,12 @@ class TestCoordinatedEveryBeamPreparation(unittest.TestCase):
             "--dependency", "everybeam",
             "--version", "0.9.1",
         ]
+
+        if expected_downstream_version is not None:
+            args.extend([
+                "--expected-downstream-version",
+                expected_downstream_version,
+            ])
 
         if write:
             args.append("--write")
@@ -444,6 +450,38 @@ class TestCoordinatedEveryBeamPreparation(unittest.TestCase):
                 .read_text(encoding="utf-8")
             )
             self.assertEqual(metadata["version"], expected)
+
+    def test_cli_accepts_approved_downstream_version(self):
+        self.run_cli(
+            write=True,
+            expected_downstream_version="3.8.0",
+        )
+
+        metadata = json.loads(
+            (self.root / "wsclean/release.json")
+            .read_text(encoding="utf-8")
+        )
+        self.assertEqual(metadata["version"], "3.8.0")
+
+    def test_cli_rejects_changed_downstream_version(self):
+        with self.assertRaises(ScanError):
+            self.run_cli(
+                write=True,
+                expected_downstream_version="3.9.0",
+            )
+
+        self.resolve_tag.assert_not_called()
+        self.verify_tag.assert_not_called()
+        self.assert_files_unchanged()
+
+    def test_cli_rejects_empty_downstream_approval(self):
+        with self.assertRaises(ScanError):
+            self.run_cli(
+                write=True,
+                expected_downstream_version="",
+            )
+
+        self.assert_files_unchanged()
 
     def test_cli_write_failure_preserves_originals(self):
         self.verify_tag.side_effect = ScanError(
