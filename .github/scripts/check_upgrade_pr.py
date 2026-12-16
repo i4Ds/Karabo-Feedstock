@@ -9,6 +9,23 @@ from urllib.parse import quote
 from dependency_scan import GitHubApiError, GitHubIssueClient, ScanError
 
 
+# Dependencies that must not be upgraded concurrently.
+UPGRADE_CONFLICT_GROUPS = (
+    frozenset({"everybeam", "wsclean"}),
+)
+
+
+def conflicting_dependencies(dependency: str) -> frozenset[str]:
+    """Return dependencies sharing an upgrade conflict group."""
+    conflicts = {dependency}
+
+    for group in UPGRADE_CONFLICT_GROUPS:
+        if dependency in group:
+            conflicts.update(group)
+
+    return frozenset(conflicts)
+
+
 def check_upgrade_pr(client, dependency: str, version: str, issue: int) -> str:
     """Return create or skip; reject conflicting automation work."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", dependency):
@@ -16,8 +33,12 @@ def check_upgrade_pr(client, dependency: str, version: str, issue: int) -> str:
     if not re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", version) or issue <= 0:
         raise ScanError("Invalid candidate version or issue")
     target = f"automation/{dependency}-{version}-issue-{issue}"
+    dependencies = "|".join(
+        re.escape(name)
+        for name in sorted(conflicting_dependencies(dependency))
+    )
     pattern = re.compile(
-        rf"automation/{re.escape(dependency)}-[0-9][0-9A-Za-z.+-]*-issue-[0-9]+"
+        rf"automation/(?:{dependencies})-[0-9][0-9A-Za-z.+-]*-issue-[0-9]+"
     )
     matches = []
     for page in range(1, 101):
