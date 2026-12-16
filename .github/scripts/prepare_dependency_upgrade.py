@@ -17,6 +17,8 @@ import re
 import tempfile
 from urllib.parse import quote
 
+from dependency_compatibility import resolve_wsclean_version
+
 from dependency_scan import (
     HttpClient,
     ScanError,
@@ -1139,6 +1141,77 @@ def prepare_eidos_changes(root, registry, dependency, current, target):
     return {release_path: (original, updated)}
 
 
+def prepare_everybeam_coordinated_changes(
+    root, registry, dependency, current, target, build_versions
+):
+    """Prepare EveryBeam and any required WSClean upgrade."""
+
+    if "wsclean" not in dependency.downstream:
+        raise ScanError(
+            "Missing EveryBeam downstream WSClean configuration"
+        )
+
+    downstream = [
+        dep for dep in registry.dependencies
+        if dep.id == "wsclean"
+    ]
+
+    if len(downstream) != 1:
+        raise ScanError("Expected exactly one WSClean dependency")
+
+    wsclean = downstream[0]
+
+    wsclean_current = {
+        "WSCLEAN_VERSION": build_versions["WSCLEAN_VERSION"]
+    }
+
+    current_version = wsclean_current["WSCLEAN_VERSION"]
+
+    http = HttpClient(
+        timeout=registry.settings.http_timeout_seconds
+    )
+
+    selected = resolve_wsclean_version(
+        dependency=wsclean,
+        current_version=current_version,
+        everybeam_version=target,
+        http=http,
+        max_pages=registry.settings.max_pages,
+    )
+
+    changes = prepare_everybeam_changes(
+        root, registry, dependency, current, target
+    )
+
+    if selected != current_version:
+        if (
+            parse_stable_version(selected).key
+            <= parse_stable_version(current_version).key
+        ):
+            raise ScanError("WSClean target must be newer")
+
+        downstream_changes = prepare_wsclean_changes(
+            root, registry, wsclean, wsclean_current, selected
+        )
+
+        if changes.keys() & downstream_changes.keys():
+            raise ScanError("Overlapping coordinated upgrade paths")
+
+        changes.update(downstream_changes)
+
+        print(
+            f"Required downstream upgrade: "
+            f"WSClean {current_version} -> {selected}"
+        )
+    else:
+        print(
+            f"Current WSClean {current_version} "
+            f"is compatible with EveryBeam {target}"
+        )
+
+    return changes
+
+
 def main(
     argv: list[str] | None = None,
     root: Path | None = None,
@@ -1417,8 +1490,9 @@ def main(
         return
 
     if dependency.id == "everybeam":
-        changes = prepare_everybeam_changes(
-            root, registry, dependency, current, target.text,
+        changes = prepare_everybeam_coordinated_changes(
+            root, registry, dependency, current,
+            target.text, build_versions,
         )
         validate_upgrade_paths(root, changes)
 
