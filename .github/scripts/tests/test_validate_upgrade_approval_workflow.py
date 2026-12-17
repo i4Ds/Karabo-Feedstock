@@ -336,7 +336,7 @@ class TestUpgradeApprovalWorkflow(unittest.TestCase):
 
     def test_dependency_concurrency(self):
         self.assertEqual(self.job["concurrency"]["group"],
-                         "dependency-upgrade-${{ needs.verify.outputs.dependency }}")
+                         "dependency-upgrade-${{ (needs.verify.outputs.dependency == 'everybeam' || needs.verify.outputs.dependency == 'wsclean') && 'everybeam-wsclean' || needs.verify.outputs.dependency }}")
         self.assertIs(self.job["concurrency"]["cancel-in-progress"], False)
 
     def test_final_safety_gate(self):
