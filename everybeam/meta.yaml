@@ -4,7 +4,7 @@ package:
 
 source:
   git_url: https://git.astron.nl/RD/EveryBeam.git
-  git_rev: df337b14103c2fc74a35f0c9d98731853cf346ac
+  git_rev: dd80f46b45fd658c8008a41fe1f8b610b9a2ebb8
 
 
 build:
